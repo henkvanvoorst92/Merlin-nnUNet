@@ -122,6 +122,12 @@ class nnUNetPredictor(object):
 
         self.network = network
 
+        # if 'merlin' in plans['plans_name'].lower():
+        #     self.network.deep_supervision
+        # self.network.cuda()
+        # x = torch.zeros((1,1,32,32,32)).cuda()
+        # y = self.network(x)
+
         self.dataset_json = dataset_json
         self.trainer_name = trainer_name
         self.allowed_mirroring_axes = inference_allowed_mirroring_axes
@@ -752,7 +758,7 @@ class nnUNetPredictor(object):
 
         if 'merlin' in self.plans_manager.plans_name.lower():
             n_output_chans = len(self.label_manager.label_dict)
-            if n_output_chans>1:
+            if n_output_chans>1 and pred.shape[1]>n_output_chans:
                 pred = pred[:, :n_output_chans, ...]
 
         if len(pred.shape)==5:

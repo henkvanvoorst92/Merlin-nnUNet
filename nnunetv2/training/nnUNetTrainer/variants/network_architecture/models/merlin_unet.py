@@ -70,6 +70,8 @@ class MerlinUnet(nn.Module):
             filename="i3_resnet_clinical_longformer_best_clip_04-02-2024_23-21-36_epoch_99.pt",
             local_dir=os.path.join(os.path.dirname(__file__), "models"),
         )
+
+
         checkpoint = torch.load(file_path)
         model_state_dict = model.state_dict()
         filtered_checkpoint = {k: v for k, v in checkpoint.items() if k in model_state_dict and model_state_dict[k].size() == v.size()}
@@ -90,13 +92,16 @@ class MerlinUnet(nn.Module):
 
         if not self.deep_supervision:
             output = output[0]
-            #make sure for inference to limit to the required number of channels for memory efficiency
             if output.shape[1] != self.num_output_channels:
                 output = output[:, :self.num_output_channels, ...]
+        else:
+            output = [out[:, :self.num_output_channels, ...] if out.shape[1] >= self.num_output_channels else out for out in output]
 
         return output
-    def load_state_dict(
-        self, state_dict: Mapping[str, Any], strict: bool = True, assign: bool = False
-        ):
 
-        return self.model.load_state_dict(state_dict, strict=False, assign=assign)
+    #this breaks inferebce because weights cannot be initialized
+    # def load_state_dict(
+    #     self, state_dict: Mapping[str, Any], strict: bool = True, assign: bool = False
+    #     ):
+    #
+    #     return self.model.load_state_dict(state_dict, strict=False, assign=assign)

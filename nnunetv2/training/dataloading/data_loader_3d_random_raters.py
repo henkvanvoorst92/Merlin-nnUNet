@@ -28,6 +28,7 @@ class nnUNetDataLoader3D_channel_sampler(nnUNetDataLoader):
                          pad_sides=pad_sides, probabilistic_oversampling=probabilistic_oversampling,
                          transforms=transforms)
 
+        self.img_gt_sampling_strategy = img_gt_sampling_strategy
         self.random_gt_sampling, self.random_img_sampling, self.random_gt_img_sampling, self.ix_seg, self.ix_img, self.possible_channels = img_gt_sampling_strategy
         #self.random_gt_sampling: samples ground truth from channel
         #self.random_img_sampling: samples image from channel
@@ -44,22 +45,62 @@ class nnUNetDataLoader3D_channel_sampler(nnUNetDataLoader):
         if len(example)==3:
             data, seg, properties = example
         elif len(example)==4:
-            data, seg, properties, sitk_stuff = example
+            data, seg, seg_prev, properties = example #load_case returns (data, seg, seg_prev, properties)
 
+        #num_color_channels: input channels the network sees
+        #n_sampled: how many (image, gt) pairs one case yields, i.e. how many channels are sampled
         if self.random_gt_sampling:
+            #the image is the same for every rater, so all of its channels stay as input
             num_color_channels = data.shape[0] #only for multichannel training
+            n_sampled = seg.shape[0]
         elif self.random_img_sampling or self.random_gt_img_sampling:
             num_color_channels = 1
+            n_sampled = data.shape[0]
+        else:
+            #only ix_seg / ix_img given: a single fixed channel, no sampling
+            num_color_channels = 1 if self.ix_img is not None else data.shape[0]
+            n_sampled = 1
+        if self.possible_channels is not None:
+            n_sampled = len(self.possible_channels)
 
         if self.multichannel_val_loader:
-            #stack all channels in the batch dim for validation of all channels w gt
-            data_shape = (self.batch_size*data.shape[0], num_color_channels, *self.patch_size)
-            seg_shape = (self.batch_size*seg.shape[0], 1, *self.patch_size)
+            #stack all sampled channels in the batch dim for validation of all channels w gt.
+            #data and seg must get the same number of rows, the number of *sampled* channels -
+            #using data.shape[0] for one and seg.shape[0] for the other breaks as soon as the
+            #image and the ground truth do not have the same number of channels
+            n_rows = self.batch_size * n_sampled
         else:
-            data_shape = (self.batch_size, num_color_channels, *self.patch_size)
-            seg_shape = (self.batch_size, 1, *self.patch_size)
+            n_rows = self.batch_size
+        data_shape = (n_rows, num_color_channels, *self.patch_size)
+        seg_shape = (n_rows, 1, *self.patch_size)
 
         return data_shape, seg_shape
+
+    def apply_transforms(self, data_all, seg_all, n_rows: int = None):
+        """nnU-Net v2 applies the augmentations inside the data loader, one batch entry at a
+        time. n_rows defaults to every row that was filled (not just self.batch_size, which is
+        wrong whenever one case contributes several rows, as in the multichannel val loader)."""
+        if self.transforms is None:
+            return data_all, seg_all
+        n_rows = data_all.shape[0] if n_rows is None else n_rows
+        with torch.no_grad():
+            with threadpool_limits(limits=1, user_api=None):
+                data_all = torch.from_numpy(data_all).float()
+                seg_all = torch.from_numpy(seg_all).to(torch.int16)
+                images = []
+                segs = []
+                for b in range(n_rows):
+                    tmp = self.transforms(**{'image': data_all[b], 'segmentation': seg_all[b]})
+                    images.append(tmp['image'])
+                    segs.append(tmp['segmentation'])
+                data_all = torch.stack(images)
+                if isinstance(segs[0], list):
+                    #deep supervision: one target per resolution
+                    seg_all = [torch.stack([s[i] for s in segs]) for i in range(len(segs[0]))]
+                else:
+                    seg_all = torch.stack(segs)
+                del segs, images
+        return data_all, seg_all
 
     def multichannel_validation_batch(self, selected_keys):
         #implement loading of all channels in a batch for validation
@@ -92,13 +133,18 @@ class nnUNetDataLoader3D_channel_sampler(nnUNetDataLoader):
                 data_lst = [data[i:i+1]for i in d_chans]
                 seg_lst = [seg[i:i+1] for i in s_chans]
             elif self.random_gt_sampling:
-                #random gt always same input img
-                data_lst = [data[0:1]for i in s_chans]
+                #random gt always same input img: the whole image (all of its channels, that is
+                #what the network was built for), paired with each ground truth channel in turn
+                data_lst = [data for i in s_chans]
                 seg_lst = [seg[i:i+1] for i in s_chans]
             elif self.random_img_sampling:
                 #ranodm img always same gt
                 data_lst = [data[i:i+1]for i in d_chans]
                 seg_lst = [seg[0:1] for i in d_chans]
+            else:
+                raise RuntimeError('multichannel_val_loader needs one of random_gt_sampling, '
+                                   'random_img_sampling or random_gt_img_pair to know what to '
+                                   f'sample, got {self.img_gt_sampling_strategy}')
 
             if len(data_lst) != len(seg_lst):
                 raise ValueError("Number of data channels and segmentation channels do not match!", len(data_lst), len(seg_lst))
@@ -138,26 +184,11 @@ class nnUNetDataLoader3D_channel_sampler(nnUNetDataLoader):
                 new_selected_keys.append(i)
                 ix_count += 1
 
-            if self.transforms is not None:
-                with torch.no_grad():
-                    with threadpool_limits(limits=1, user_api=None):
-                        data_all = torch.from_numpy(data_all).float()
-                        seg_all = torch.from_numpy(seg_all).to(torch.int16)
-                        images = []
-                        segs = []
-                        for b in range(self.batch_size):
-                            tmp = self.transforms(**{'image': data_all[b], 'segmentation': seg_all[b]})
-                            images.append(tmp['image'])
-                            segs.append(tmp['segmentation'])
-                        data_all = torch.stack(images)
-                        if isinstance(segs[0], list):
-                            seg_all = [torch.stack([s[i] for s in segs]) for i in range(len(segs[0]))]
-                        else:
-                            seg_all = torch.stack(segs)
-                        del segs, images
-                return {'data': data_all, 'target': seg_all, 'keys': selected_keys}
+        #outside the loop over selected_keys: every (case, channel) row has been filled by now
+        data_all, seg_all = self.apply_transforms(data_all, seg_all, ix_count)
 
-        return {'data': data_all, 'target': seg_all, 'properties': case_properties, 'keys': np.array(new_selected_keys)}
+        return {'data': data_all, 'target': seg_all, 'properties': case_properties,
+                'keys': np.array(new_selected_keys)}
 
 
     def multichannel_train_sampling(self, selected_keys):
@@ -205,6 +236,8 @@ class nnUNetDataLoader3D_channel_sampler(nnUNetDataLoader):
                     ix = np.random.choice(rand_opts)
                     ix_img = ix if self.ix_img is None else self.ix_img
                     data = data[ix_img:ix_img + 1]
+                    #the gt is not sampled here, but seg_all holds one channel per batch entry
+                    seg = seg[0:1]
 
                 if ix_seg is not None:
                     #alter the properties --> locations of foreground
@@ -246,24 +279,7 @@ class nnUNetDataLoader3D_channel_sampler(nnUNetDataLoader):
             seg_all[j] = np.pad(seg, padding, 'constant', constant_values=-1)
 
         #{'data': data_all, 'seg': seg_all, 'properties': case_properties, 'keys': selected_keys}
-        if self.transforms is not None:
-            with torch.no_grad():
-                with threadpool_limits(limits=1, user_api=None):
-                    data_all = torch.from_numpy(data_all).float()
-                    seg_all = torch.from_numpy(seg_all).to(torch.int16)
-                    images = []
-                    segs = []
-                    for b in range(self.batch_size):
-                        tmp = self.transforms(**{'image': data_all[b], 'segmentation': seg_all[b]})
-                        images.append(tmp['image'])
-                        segs.append(tmp['segmentation'])
-                    data_all = torch.stack(images)
-                    if isinstance(segs[0], list):
-                        seg_all = [torch.stack([s[i] for s in segs]) for i in range(len(segs[0]))]
-                    else:
-                        seg_all = torch.stack(segs)
-                    del segs, images
-            return {'data': data_all, 'target': seg_all, 'keys': selected_keys}
+        data_all, seg_all = self.apply_transforms(data_all, seg_all, self.batch_size)
 
         return {'data': data_all, 'target': seg_all, 'keys': selected_keys}
 
