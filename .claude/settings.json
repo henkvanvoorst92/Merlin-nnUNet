@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c ' *)",
+      "WebFetch(domain:arxiv.org)",
+      "Bash(python -)",
+      "Bash(python -c \"import monai, torch; print\\('monai', monai.__version__\\); print\\('torch', torch.__version__\\)\")",
+      "Bash(python -c \"import monai.networks.nets as n; print\\([x for x in dir\\(n\\) if not x.startswith\\('_'\\)]\\)\")",
+      "Read(//home/hvv/**)",
+      "Bash(python -c \"import psutil; print\\('psutil', psutil.__version__\\)\")",
+      "Bash(nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv)",
+      "Bash(python -c \"import torch; print\\('cuda avail', torch.cuda.is_available\\(\\)\\)\")",
+      "Bash(timeout 900 python /tmp/claude-1000/-home-hvv-Documents-git-repo-Merlin-nnUNet/b39fba0d-3ddc-4769-9884-5c394d70a2b2/scratchpad/test_small_models.py)",
+      "Read(//home/hvv/Documents/nnunet_folder/**)",
+      "Read(//home/hvv/Documents/nnunet_folder/nnUNet_preprocessed/**)",
+      "Read(//home/hvv/Documents/nnunet_folder/nnUNet_preprocessed/Dataset521_AV_timechan/**)",
+      "Bash(timeout 300 python /tmp/claude-1000/-home-hvv-Documents-git-repo-Merlin-nnUNet/b39fba0d-3ddc-4769-9884-5c394d70a2b2/scratchpad/make_plans.py)",
+      "Bash(python -c \"import monai; print\\(monai.__version__, monai.__file__\\)\")"
+    ]
+  }
+}
