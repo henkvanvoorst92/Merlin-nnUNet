@@ -76,7 +76,8 @@ class MynnUNetTrainer(nnUNetTrainer):
                  device: torch.device = torch.device('cuda')
 
                  ):
-        super().__init__(plans, configuration, fold, dataset_json, unpack_dataset, device)
+        super().__init__(plans, configuration, fold, dataset_json,
+                         model_addname=model_addname, device=device)
         #new self arguments for training
         self.patch_size = None #--> parse an args where default patch size can be defined
         self.save_checkpoint_list = [] #--> store these checkpoints for analyses
@@ -92,6 +93,10 @@ class MynnUNetTrainer(nnUNetTrainer):
                 if nnUNet_results is not None else None
 
         self.output_folder = join(self.output_folder_base, f'fold_{fold}')
+
+        # initial_lr and the lr schedule phase lengths come from the 'optimizer' block of the
+        # plans file (see nnUNetTrainer.__init__/configure_optimizers). --init_lr on the
+        # command line still wins over the plans, see add_args
 
     ###THESE are added arguments for this specific class
     def add_args(self,args):
@@ -113,6 +118,10 @@ class MynnUNetTrainer(nnUNetTrainer):
         self.adjusted_sampling = any(self.img_gt_sampling_strategy[:3]) or ix_seg is not None or ix_img is not None
         self.num_epochs = int(args.num_epochs)
 
+        # an explicitly given --init_lr overrides whatever the plans file (or the default) set
+        if getattr(args, 'init_lr', None) is not None:
+            self.initial_lr = float(args.init_lr)
+
     def get_dataloaders(self):
         if self.dataset_class is None:
             self.dataset_class = infer_dataset_class(self.preprocessed_dataset_folder)
@@ -120,6 +129,7 @@ class MynnUNetTrainer(nnUNetTrainer):
         # we use the patch size to determine whether we need 2D or 3D dataloaders. We also use it to determine whether
         # we need to use dummy 2D augmentation (in case of 3D training) and what our initial patch size should be
         patch_size = self.configuration_manager.patch_size
+        dim = len(patch_size)
 
         # needed for deep supervision: how much do we need to downscale the segmentation targets for the different
         # outputs?
@@ -153,8 +163,8 @@ class MynnUNetTrainer(nnUNetTrainer):
 
 
 
-        print('Training keys:', dataset_tr.keys())
-        print('Validation keys:', dataset_val.keys())
+        print('Training keys:', dataset_tr.identifiers)
+        print('Validation keys:', dataset_val.identifiers)
 
         if dim == 2:
             dl_tr = nnUNetDataLoader2D(dataset_tr, self.batch_size,
@@ -251,8 +261,8 @@ class MynnUNetTrainer(nnUNetTrainer):
     def get_plain_dataloaders(self, initial_patch_size: Tuple[int, ...], dim: int):
         dataset_tr, dataset_val = self.get_tr_and_val_datasets()
 
-        print('Training keys:', dataset_tr.keys())
-        print('Validation keys:', dataset_val.keys())
+        print('Training keys:', dataset_tr.identifiers)
+        print('Validation keys:', dataset_val.identifiers)
 
         if dim == 2:
             dl_tr = nnUNetDataLoader2D(dataset_tr, self.batch_size,

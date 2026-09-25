@@ -113,6 +113,12 @@ ENV/
 
 *.model
 *.pt
+# torch / nnU-Net checkpoints: nnU-Net writes checkpoint_best.pth and
+# checkpoint_final.pth, which *.pt does not cover
+*.pth
+*.pth.tar
+*.ckpt
+*.safetensors
 
 ./nnunetv2/training/nnUNetTrainer/variants/network_architecture/models/i3_resnet_clinical_longformer_best_clip_04-02-2024_23-21-36_epoch_99.pt
 ./nnunetv2/training/nnUNetTrainer/variants/network_architecture/models/.cache

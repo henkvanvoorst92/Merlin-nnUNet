@@ -76,6 +76,9 @@ class DC_and_BCE_loss(nn.Module):
         self.weight_dice = weight_dice
         self.weight_ce = weight_ce
         self.use_ignore_label = use_ignore_label
+        # kept to normalize the masked BCE below: with per-class weights the average is over
+        # the sum of the weights of the voxels that count, not over their number
+        self.ce_weight = bce_kwargs.get('weight', None)
 
         self.ce = nn.BCEWithLogitsLoss(**bce_kwargs)
         self.dc = dice_class(apply_nonlin=torch.sigmoid, **soft_dice_kwargs)
@@ -98,7 +101,8 @@ class DC_and_BCE_loss(nn.Module):
         dc_loss = self.dc(net_output, target_regions, loss_mask=mask)
         target_regions = target_regions.float()
         if mask is not None:
-            ce_loss = (self.ce(net_output, target_regions) * mask).sum() / torch.clip(mask.sum(), min=1e-8)
+            norm = mask.sum() if self.ce_weight is None else (mask * self.ce_weight).sum()
+            ce_loss = (self.ce(net_output, target_regions) * mask).sum() / torch.clip(norm, min=1e-8)
         else:
             ce_loss = self.ce(net_output, target_regions)
         result = self.weight_ce * ce_loss + self.weight_dice * dc_loss

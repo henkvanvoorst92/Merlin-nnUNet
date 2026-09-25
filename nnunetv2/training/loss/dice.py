@@ -57,9 +57,14 @@ class SoftDiceLoss(nn.Module):
 
 class MemoryEfficientSoftDiceLoss(nn.Module):
     def __init__(self, apply_nonlin: Callable = None, batch_dice: bool = False, do_bg: bool = True, smooth: float = 1.,
-                 ddp: bool = True):
+                 ddp: bool = True, class_weights: torch.Tensor = None):
         """
         saves 1.6 GB on Dataset017 3d_lowres
+
+        class_weights: optional weight per output channel of the network (background first,
+        so one weight per label / per region). The dice scores are then combined with a
+        weighted mean instead of a plain mean, which leaves the scale of the loss unchanged
+        when all weights are equal. Set from the 'class_weights' entry of the plans file.
         """
         super(MemoryEfficientSoftDiceLoss, self).__init__()
 
@@ -68,6 +73,12 @@ class MemoryEfficientSoftDiceLoss(nn.Module):
         self.apply_nonlin = apply_nonlin
         self.smooth = smooth
         self.ddp = ddp
+        if class_weights is not None:
+            class_weights = torch.as_tensor(class_weights, dtype=torch.float32)
+            if not self.do_bg:
+                # the background channel is dropped below, so its weight is not used either
+                class_weights = class_weights[1:]
+        self.class_weights = class_weights
 
     def forward(self, x, y, loss_mask=None):
         if self.apply_nonlin is not None:
@@ -115,7 +126,13 @@ class MemoryEfficientSoftDiceLoss(nn.Module):
 
         dc = (2 * intersect + self.smooth) / (torch.clip(sum_gt + sum_pred + self.smooth, 1e-8))
 
-        dc = dc.mean()
+        if self.class_weights is None:
+            dc = dc.mean()
+        else:
+            # dc is (num_classes,) with batch_dice and (batch, num_classes) without, so the
+            # weighted mean is over the last axis either way
+            weights = self.class_weights.to(device=dc.device, dtype=dc.dtype)
+            dc = ((dc * weights).sum(-1) / weights.sum()).mean()
         return -dc
 
 

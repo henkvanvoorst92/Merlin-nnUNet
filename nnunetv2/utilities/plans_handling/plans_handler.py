@@ -120,6 +120,26 @@ class ConfigurationManager(object):
         return self.configuration['batch_size']
 
     @property
+    def class_weights(self) -> Union[dict, list, None]:
+        """
+        Optional per-configuration class weights for the loss, either a dict keyed by the
+        label names of dataset.json or a list with one weight per class. None if this
+        configuration does not define any (it then falls back to PlansManager.class_weights).
+        """
+        return self.configuration.get('class_weights', None)
+
+    @property
+    def optimizer(self) -> dict:
+        """
+        Optional per-configuration optimizer/lr schedule settings, e.g.
+            "optimizer": {"initial_lr": 0.01, "warmup_epochs": 100,
+                          "cosine_annealing_epochs": 800, "plateau_epochs": 100}
+        Empty dict if this configuration does not define an 'optimizer' block; the keys it
+        does define override the plans-wide ones (see PlansManager.optimizer).
+        """
+        return self.configuration.get('optimizer', None) or {}
+
+    @property
     def patch_size(self) -> List[int]:
         return self.configuration['patch_size']
 
@@ -268,6 +288,22 @@ class PlansManager(object):
     @property
     def plans_name(self) -> str:
         return self.plans['plans_name']
+
+    @property
+    def optimizer(self) -> dict:
+        """
+        Optional plans-wide optimizer/lr schedule settings, used for every configuration that
+        does not override them. Empty dict if the plans file has no 'optimizer' block.
+        """
+        return self.plans.get('optimizer', None) or {}
+
+    @property
+    def class_weights(self) -> Union[dict, list, None]:
+        """
+        Optional plans-wide class weights for the loss, used for every configuration that
+        does not override them. None if the plans file does not define any.
+        """
+        return self.plans.get('class_weights', None)
 
     @property
     def original_median_spacing_after_transp(self) -> List[float]:

@@ -1,10 +1,10 @@
 """
 Small / lightweight 3D segmentation backbones for nnU-Net, taken off the shelf.
 
-Nothing in this file defines a conv / norm / attention block: every architecture is
-instantiated from MONAI's model zoo (https://docs.monai.io/en/stable/networks.html),
-which ships maintained, unit tested 3D implementations. The only local code is the thin
-adapter that
+With one exception (`mbconv_unet`, see below) nothing in this file defines a conv /
+norm / attention block: every architecture is instantiated from MONAI's model zoo
+(https://docs.monai.io/en/stable/networks.html), which ships maintained, unit tested 3D
+implementations. The only local code is the thin adapter that
 
   1. feeds the nnU-Net plans (`n_stages`, `strides`, `kernel_sizes`) into the MONAI
      constructor, so patch sizes and anisotropy always line up, and
@@ -21,6 +21,7 @@ Available models (`SMALL_MODELS`):
   segresnet           SegResNetDS                          native, isotropic     -
   attention_unet      AttentionUnet                        none                  -
   efficientnet_unet   FlexibleUNet / efficientnet-b0       none                  -
+  mbconv_unet         MBConvUNet (local, plans driven)      native, plans scales  -
   resnet_unet         FlexibleUNet / resnet10..resnet200    none                  MedicalNet (HF hub)
 
 `dynunet` is MONAI's port of nnU-Net's dynamic U-Net: it consumes the plans' per stage
@@ -43,6 +44,12 @@ halvings the patch size allows and makes the deep supervision scales isotropic t
 The `FlexibleUNet` backbones additionally want patch sizes that are a multiple of 32 per
 axis (their encoders downsample 32x); the trainer warns when the plans do not provide it.
 
+`mbconv_unet` is the exception to the "off the shelf only" rule: MONAI's EfficientNet
+cannot express an anisotropic stride (it raises `unequal strides are not possible`), so
+models/mbconv_unet.py implements the MBConv block locally and builds an EfficientNet
+style encoder on the plans' per axis strides and kernel sizes. It is the anisotropy aware
+counterpart of `efficientnet_unet` and, like `dynunet`, has real deep supervision.
+
 Use `SmallModel` (same signature as `MerlinUnet`) from a trainer's
 `build_network_architecture`.
 """
@@ -55,6 +62,9 @@ import torch
 import torch.nn as nn
 
 from monai.networks.nets import AttentionUnet, DynUNet, FlexibleUNet, SegResNetDS
+
+from nnunetv2.training.nnUNetTrainer.variants.network_architecture.models.mbconv_unet import (
+    EFFICIENTNET_WIDTH_DEPTH, MBConvUNet, efficientnet_kernel_sizes, topology_from_spacing)
 
 
 # ----------------------------------------------------------------------------------
@@ -162,6 +172,58 @@ def build_flexible_unet(in_channels: int, num_classes: int, deep_supervision: bo
                         spatial_dims=3, norm=norm, dropout=dropout)
 
 
+def build_mbconv_unet(in_channels: int, num_classes: int, n_stages: int, deep_supervision: bool,
+                      strides=None, kernel_sizes=None, model: str = 'b0',
+                      width_mult: float = None, depth_mult: float = None,
+                      efficientnet_kernels: bool = False, decoder_kernel_sizes=None,
+                      spacing: Sequence[float] = None, n_downsamplings: int = 5,
+                      **model_kwargs) -> nn.Module:
+    """
+    The local EfficientNet style U-Net (models/mbconv_unet.py): MBConv encoder, but the
+    number of stages and the per axis strides / kernel sizes come from the plans, so it
+    handles anisotropy the way nnU-Net intends. Deep supervision gives n_stages - 1 outputs.
+
+    `model` selects the compound scaling of B0..B8 (width and depth); `width_mult` /
+    `depth_mult` override it.
+
+    The topology normally comes straight from the plans, which is what
+    experiment_planning/plan_efficientnet_unet.py writes: `strides` and `kernel_sizes`
+    already spread EfficientNet's downsamplings over the configuration's voxel grid, and
+    `decoder_kernel_sizes` holds the (cheaper) kernels for the dense decoder convs. Two
+    conveniences for building the model outside that path:
+      * `spacing`: derive strides/kernel_sizes here instead, via topology_from_spacing.
+        Note nnU-Net's deep supervision scales read arch_kwargs['strides'], so a trainer
+        must not use this - the plans and the network would disagree.
+      * `efficientnet_kernels`: resize the active axes of `kernel_sizes` to EfficientNet's
+        3/5 schedule. Off by default because the planner already applied it.
+
+    Unlike build_flexible_unet this builder has no **ignored: every plan entry it is handed
+    is either used or an error.
+    """
+    if spacing is not None:
+        strides, kernel_sizes = topology_from_spacing(spacing, n_downsamplings)
+        n_stages = len(strides)
+        decoder_kernel_sizes = None
+    strides = per_stage(strides, n_stages, [1] + [2] * (n_stages - 1))
+    kernel_sizes = per_stage(kernel_sizes, n_stages, [3] * n_stages)
+    # the decoder's convs are dense, where a k5 costs 4.6x a k3 (a depthwise k5 is nearly
+    # free), so EfficientNet's 3/5 schedule belongs to the encoder only
+    decoder_kernel_sizes = per_stage(decoder_kernel_sizes, n_stages, kernel_sizes) \
+        if decoder_kernel_sizes is not None else kernel_sizes
+    if efficientnet_kernels:
+        kernel_sizes = efficientnet_kernel_sizes(kernel_sizes, n_stages)
+    key = str(model).lower().replace('efficientnet-', '')
+    assert key in EFFICIENTNET_WIDTH_DEPTH, \
+        f"unknown model {model}, pick one of {sorted(EFFICIENTNET_WIDTH_DEPTH)}"
+    default_width, default_depth = EFFICIENTNET_WIDTH_DEPTH[key]
+    return MBConvUNet(in_channels=in_channels, num_classes=num_classes, strides=strides,
+                      kernel_sizes=kernel_sizes,
+                      decoder_kernel_sizes=decoder_kernel_sizes,
+                      width_mult=default_width if width_mult is None else width_mult,
+                      depth_mult=default_depth if depth_mult is None else depth_mult,
+                      deep_supervision=deep_supervision, **model_kwargs)
+
+
 # ----------------------------------------------------------------------------------
 # the model zoo
 # ----------------------------------------------------------------------------------
@@ -192,6 +254,10 @@ SMALL_MODELS: Dict[str, ModelSpec] = {
         {'backbone': 'efficientnet-b0', 'decoder_channels': (64, 32, 16, 8, 8)},
         'MONAI FlexibleUNet with a 3D efficientnet-b0 encoder (inverted residual + SE, '
         'the MobileNet family), no deep supervision'),
+    'mbconv_unet': ModelSpec(
+        build_mbconv_unet, 'list', False, {'model': 'b0'},
+        'EfficientNet style MBConv U-Net (local), plans driven per axis strides and kernel '
+        'sizes, native deep supervision'),
     'resnet_unet': ModelSpec(
         build_flexible_unet, 'none', True,
         {'backbone': 'resnet10', 'pretrained': True, 'decoder_channels': (64, 32, 16, 8, 8)},

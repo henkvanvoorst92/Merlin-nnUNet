@@ -213,6 +213,11 @@ def run_training(dataset_name_or_id: Union[str, int],
 
     if num_gpus > 1:
         assert device.type == 'cuda', f"DDP training (triggered by num_gpus > 1) is only implemented for cuda devices. Your device: {device}"
+        # run_ddp does not take args, so the argument based extras below do not reach the
+        # trainer. Say so instead of silently ignoring them
+        if getattr(args, 'save_best_per_class', None):
+            print('WARNING: --save_best_per_class is ignored with num_gpus > 1 (DDP), it is only '
+                  'wired up for single GPU training')
 
         os.environ['MASTER_ADDR'] = 'localhost'
         if 'MASTER_PORT' not in os.environ.keys():
@@ -243,6 +248,16 @@ def run_training(dataset_name_or_id: Union[str, int],
 
         if 'My' in trainer_class_name:
             nnunet_trainer.add_args(args)
+
+        # not part of add_args so that it also works for the stock trainers. Must happen before
+        # run_training/load_checkpoint, both of which build the loss in initialize()
+        if getattr(args, 'class_weights', None) is not None:
+            nnunet_trainer.set_class_weights(args.class_weights)
+
+        # same story: works for the stock trainers too. Only reads dataset.json/the label
+        # manager, so it can be set before initialize()
+        if getattr(args, 'save_best_per_class', None):
+            nnunet_trainer.set_best_per_class_tracking(args.save_best_per_class)
 
         if disable_checkpointing:
             nnunet_trainer.disable_checkpointing = disable_checkpointing
@@ -320,6 +335,12 @@ def init_args(args=None):
     # my own new arguments
     parser.add_argument('--save_multiple_checkpoints', action='store_true', required=False,
                         help='[OPTIONAL] Stores multiple checkpoints when training for later analyses') #pm change to parse list here
+    parser.add_argument('--save_best_per_class', nargs='+', default=None, type=str, required=False,
+                        help='[OPTIONAL] Keep a separate checkpoint_best_<class>.pth for the named classes, '
+                             'each at the epoch with the best EMA of that class pseudo dice. Takes dataset.json '
+                             'label names (space or comma separated), e.g. --save_best_per_class ischemic csf, '
+                             'or "all" for every foreground class. checkpoint_best.pth (mean foreground dice) '
+                             'is written as usual either way.')
     parser.add_argument('--w_cldc', default=0.0, type=float, required=False,
                         help='[OPTIONAL] Weight of the centerline dice loss, if >0 uses centerline dice when training')
 
@@ -345,6 +366,14 @@ def init_args(args=None):
                         help='option to not optimize merlin encoder weights but solely focus on decoder finetuning')
     parser.add_argument('--n_grad_accum', default=1, type=int, required=False,
                         help='If >1 accumulates gradients every n training steps before performing an optimizer step')
+    parser.add_argument('--class_weights', default=None, type=str, required=False,
+                        help="Per-class weights for the loss (CE/BCE weight + weighted dice mean). "
+                             "Either a .json file holding a dict or list, a json string such as "
+                             "'{\"ischemic\": 3, \"csf\": 1.5}', or name=weight pairs such as "
+                             "'ischemic=3,csf=1.5', or the name of a set in "
+                             "nnUNet_preprocessed/DatasetXXX/class_weights.json. Keys are the dataset.json label names (or their "
+                             "values); unmentioned classes get 1.0; a list needs one weight per class, "
+                             "background first. Overrules a class_weights block in the plans.")
 
     if is_notebook():
         print("Detected notebook environment, using default argument values.")

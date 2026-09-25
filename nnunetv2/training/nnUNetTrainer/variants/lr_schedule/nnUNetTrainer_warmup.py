@@ -97,6 +97,10 @@ class nnUNetTrainer_warmup(nnUNetTrainer):
         self.current_epoch = checkpoint["current_epoch"]
         self.logger.load_checkpoint(checkpoint["logging"])
         self._best_ema = checkpoint["_best_ema"]
+        # this class copies load_checkpoint instead of extending it, so the per class bests
+        # have to be restored here too, see nnUNetTrainer.load_checkpoint
+        self._per_class_ema = checkpoint.get("_per_class_ema", None)
+        self._best_per_class_ema = checkpoint.get("_best_per_class_ema", None) or {}
         self.inference_allowed_mirroring_axes = (
             checkpoint["inference_allowed_mirroring_axes"]
             if "inference_allowed_mirroring_axes" in checkpoint.keys()

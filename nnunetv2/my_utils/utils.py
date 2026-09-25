@@ -133,28 +133,19 @@ def chunk_ids(ids, n_jobs):
     return chunks
 
 def assign_job_numbers(df, num_jobs):
-    num_rows = len(df)
-    jobs_per_group = num_rows // num_jobs  # Number of times each job number appears
-    remainder = num_rows % num_jobs  # If rows are not perfectly divisible
-
-    job_numbers = []
-
-    for i in range(num_jobs):
-        job_numbers.extend([i] * jobs_per_group)
-
-    # Distribute remainder evenly
-    job_numbers.extend(np.random.choice(range(num_jobs), remainder, replace=False))
-
-    np.random.shuffle(job_numbers)  # Shuffle job numbers
-
-    df["job"] = job_numbers
+    # deterministic round robin over the (sorted) rows. It used to shuffle at random, which
+    # made two processes that create the same input file in parallel disagree about which ID
+    # belongs to which job - some cases then got segmented twice and others not at all
+    df["job"] = [i % num_jobs for i in range(len(df))]
     return df
 
 def create_input_file(args, n_jobs=10, image_dirs=['NCCT-3chan', 'dwi'],
                       input_file=None, save=True, ID_splitter='_', ID_incl=None):
     #ID incl can be used to only select IDS of interest
     dir_inp = os.path.join(args.p_out, args.image_dir)
-    IDs = list(set([f.split(ID_splitter)[0] for f in os.listdir(dir_inp) if '.nii' in f]))
+    # sorted: os.listdir order and set order are not stable, and the job split has to be
+    # reproducible across the processes that share this input file
+    IDs = sorted(set([f.split(ID_splitter)[0] for f in os.listdir(dir_inp) if '.nii' in f]))
 
     if ID_incl is not None:
         IDs = [ID for ID in IDs if ID in ID_incl]
@@ -177,9 +168,17 @@ def create_input_file(args, n_jobs=10, image_dirs=['NCCT-3chan', 'dwi'],
     df = pd.DataFrame.from_dict(dct)
     for imd in na_imd:
         df[imd] = None
+    df = df.sort_index()
     df = assign_job_numbers(df, n_jobs)
     if save:
-        df.to_excel(input_file)
+        # write through a temp file: the parallel inference processes all create this file
+        # at the same time on a first run, and a half written xlsx would break the next one.
+        # The content is identical for all of them now that the job split is deterministic
+        # keep the extension, pandas picks the excel engine from it
+        root, ext = os.path.splitext(input_file)
+        tmp = '{}.{}.tmp{}'.format(root, os.getpid(), ext)
+        df.to_excel(tmp)
+        os.replace(tmp, input_file)
 
     return df
 
