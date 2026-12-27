@@ -22,7 +22,7 @@ from batchgenerators.transforms.noise_transforms import GaussianNoiseTransform, 
 from batchgenerators.transforms.resample_transforms import SimulateLowResolutionTransform
 from batchgenerators.transforms.spatial_transforms import SpatialTransform, MirrorTransform
 from batchgenerators.transforms.utility_transforms import RemoveLabelTransform, RenameTransform, NumpyToTensor
-from batchgenerators.utilities.file_and_folder_operations import join, load_json, isfile, save_json, maybe_mkdir_p
+from batchgenerators.utilities.file_and_folder_operations import join, load_json, isfile, isdir, save_json, maybe_mkdir_p
 from torch._dynamo import OptimizedModule
 
 from nnunetv2.configuration import ANISO_THRESHOLD, default_num_processes
@@ -121,6 +121,69 @@ class MynnUNetTrainer(nnUNetTrainer):
         # an explicitly given --init_lr overrides whatever the plans file (or the default) set
         if getattr(args, 'init_lr', None) is not None:
             self.initial_lr = float(args.init_lr)
+
+    def validation_channels(self):
+        """
+        Which image channels final validation should be run on, or None for nnU-Net's normal
+        single pass.
+
+        Datasets like Dataset521_AV_timechan declare one channel in dataset.json but store
+        several time points as channels, and --possible_channels lets the dataloader sample
+        one per batch. perform_actual_validation does not go through that dataloader: it hands
+        load_case's full array to the predictor, so the network gets 7 channels where it was
+        built for 1 and raises. Returning the channel list makes validation run once per
+        channel instead.
+        """
+        possible = None
+        strategy = getattr(self, "img_gt_sampling_strategy", None)
+        if strategy is not None and len(strategy) >= 6:
+            possible = strategy[5]
+        if not possible or len(possible) < 2:
+            return None
+        return [int(c) for c in possible]
+
+    def perform_actual_validation(self, save_probabilities: bool = False):
+        """
+        One validation pass per channel, each written to validation_ch<n>, when the dataset
+        stacks several channels the network was not built to take at once (see
+        validation_channels). Otherwise nnU-Net's single pass, unchanged.
+        """
+        channels = self.validation_channels()
+        if channels is None:
+            return super().perform_actual_validation(save_probabilities)
+
+        self.print_to_log_file(
+            f"validating once per channel {channels}: the network takes "
+            f"{self.num_input_channels} channel(s) but the preprocessed cases stack more"
+        )
+        validation_folder = join(self.output_folder, "validation")
+        original_dataset_class = self.dataset_class
+
+        for channel in channels:
+            # a dataset that hands the predictor only this channel; everything else about
+            # perform_actual_validation (resampling, export, metrics) stays untouched
+            class _SingleChannelDataset(original_dataset_class):
+                _channel = channel
+
+                def load_case(self, identifier):
+                    data, seg, seg_prev, properties = super().load_case(identifier)
+                    if data.shape[0] > 1:
+                        data = data[self._channel : self._channel + 1]
+                    return data, seg, seg_prev, properties
+
+            self.dataset_class = _SingleChannelDataset
+            target = join(self.output_folder, f"validation_ch{channel}")
+            try:
+                if isdir(target):
+                    shutil.rmtree(target)
+                self.print_to_log_file(f"--- validation on channel {channel} -> {target}")
+                super().perform_actual_validation(save_probabilities)
+                # the base method always writes to <output_folder>/validation; move it aside
+                # so the next channel does not overwrite it
+                if isdir(validation_folder):
+                    shutil.move(validation_folder, target)
+            finally:
+                self.dataset_class = original_dataset_class
 
     def get_dataloaders(self):
         if self.dataset_class is None:

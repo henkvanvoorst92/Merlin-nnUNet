@@ -936,9 +936,9 @@ class nnUNetTrainer(object):
 
     def build_optimizer(self, parameters):
         """
-        AdamW (the default) or SGD, selected with "name" in the 'optimizer' block of the
-        plans file. SGD defaults to nnU-Net's own momentum=0.99 + nesterov, both overridable
-        with "momentum" and "nesterov".
+        SGD (the default, as in stock nnU-Net) or AdamW, selected with "name" in the
+        'optimizer' block of the plans file. SGD defaults to nnU-Net's own momentum=0.99 +
+        nesterov, both overridable with "momentum" and "nesterov".
         """
         if self.optimizer_name == "SGD":
             return torch.optim.SGD(

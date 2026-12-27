@@ -29,7 +29,7 @@ KEY_ALIASES = {
 }
 # which optimizers the 'name' key can ask for, lowercased -> as spelled in torch.optim
 SUPPORTED_OPTIMIZERS = {"adamw": "AdamW", "sgd": "SGD"}
-DEFAULT_OPTIMIZER = "AdamW"
+DEFAULT_OPTIMIZER = "SGD"
 # nnU-Net's SGD settings, used when 'name' is SGD and the plans say nothing else
 DEFAULT_MOMENTUM = 0.99
 DEFAULT_NESTEROV = True
